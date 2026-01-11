@@ -1,0 +1,569 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { 
+  Calendar, 
+  Info, 
+  ShoppingBasket, 
+  DollarSign, 
+  Plus, 
+  MapPin, 
+  Clock, 
+  Car, 
+  Plane, 
+  Utensils, 
+  Hotel, 
+  ShoppingBag, 
+  MoreHorizontal, 
+  ChevronRight, 
+  Trash2, 
+  X, 
+  Navigation,
+  Sun,
+  Cloud,
+  CloudRain,
+  Snowflake,
+  ArrowRightLeft,
+  Camera,
+  CreditCard,
+  Wallet,
+  ArrowUp,
+  ArrowDown
+} from 'lucide-react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInWithCustomToken, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
+import { getFirestore, collection, doc, onSnapshot, setDoc, addDoc, updateDoc, deleteDoc, query } from 'firebase/firestore';
+
+// --- Firebase Configuration ---
+const firebaseConfig = JSON.parse(__firebase_config);
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'usa-west-trip-2025';
+
+// --- Constants & Mock Data ---
+const CATEGORIES = [
+  { id: 'attraction', label: '景點', icon: <MapPin size={16} />, color: 'bg-blue-500' },
+  { id: 'lodging', label: '住宿', icon: <Hotel size={16} />, color: 'bg-indigo-500' },
+  { id: 'food', label: '美食', icon: <Utensils size={16} />, color: 'bg-orange-500' },
+  { id: 'shopping', label: '購物', icon: <ShoppingBag size={16} />, color: 'bg-pink-500' },
+  { id: 'flight', label: '航班', icon: <Plane size={16} />, color: 'bg-sky-500' },
+  { id: 'other', label: '其他', icon: <MoreHorizontal size={16} />, color: 'bg-gray-500' },
+];
+
+const INITIAL_TRIP_DATA = [
+  { id: '1', date: '2025-02-17', day: 'Mon', title: '2/17 第一天', items: [
+    { id: 'f1', type: 'flight', name: '星宇航空 JX2 (TPE -> LAX)', time: '11:30', duration: '11h 30m', note: '抵達 LA 租車', hours: '', tickets: '' },
+    { id: 'i1', type: 'lodging', name: 'Holiday Inn Express Los Angeles', time: '18:00', travelTime: '45m', travelType: 'car', note: '入住飯店', hours: 'Check-in 15:00', tickets: '' }
+  ]},
+  { id: '2', date: '2025-02-18', day: 'Tue', title: '2/18 第二天', items: [
+    { id: 'i2', type: 'attraction', name: 'Blackbird Park', time: '08:00', travelTime: '1h 40m', travelType: 'car', note: '逗留 40 分', hours: '08:00-18:00', tickets: 'Free' },
+    { id: 'i3', type: 'food', name: '巴斯托 (Barstow)', time: '11:00', travelTime: '1h 30m', travelType: 'car', note: '用中餐逗留 1 小時', hours: '', tickets: '' },
+    { id: 'i4', type: 'attraction', name: '奧特曼 (Oatman)', time: '15:30', travelTime: '3h 05m', travelType: 'car', note: '逗留 1 小時', hours: '', tickets: '' },
+    { id: 'i5', type: 'lodging', name: 'Best Western Plus Kings Inn & Suites Kingman', time: '17:30', travelTime: '50m', travelType: 'car', note: '入住飯店', hours: '', tickets: '' }
+  ]},
+  { id: '3', date: '2025-02-19', day: 'Wed', title: '2/19 第三天', items: [
+    { id: 'i6', type: 'attraction', name: 'Grand Canyon (大峽谷)', time: '07:00', travelTime: '3h 0m', travelType: 'car', note: '逗留 2 小時', hours: '', tickets: '$35/car' },
+    { id: 'i7', type: 'food', name: 'China Star', time: '13:00', travelTime: '2h 0m', travelType: 'car', note: '用餐逗留 1 小時', hours: '', tickets: '' },
+    { id: 'i8', type: 'lodging', name: 'The View Hotel (Monument Valley)', time: '17:00', travelTime: '2h 0m', travelType: 'car', note: '入住', hours: '', tickets: '' }
+  ]},
+  // ... 其他天數將由使用者或 Firestore 同步
+];
+
+// --- Sub-components ---
+
+const TabButton = ({ active, icon, label, onClick }) => (
+  <button 
+    onClick={onClick}
+    className={`flex flex-col items-center justify-center p-2 rounded-xl transition-all ${active ? 'bg-white text-blue-600 shadow-lg scale-110' : 'text-white/80 hover:bg-white/10'}`}
+  >
+    {icon}
+    <span className="text-[10px] mt-1 font-bold">{label}</span>
+  </button>
+);
+
+const WeatherCard = ({ temp = "12°C", feel = "10°C", condition = "Sun" }) => {
+  const icons = {
+    Sun: <Sun className="text-yellow-400" />,
+    Cloud: <Cloud className="text-gray-400" />,
+    Rain: <CloudRain className="text-blue-400" />,
+    Snow: <Snowflake className="text-white" />
+  };
+  return (
+    <div className="bg-white/10 backdrop-blur-md rounded-2xl p-4 mb-4 flex items-center justify-between border border-white/20 text-white">
+      <div className="flex items-center gap-3">
+        {icons[condition]}
+        <div>
+          <div className="text-2xl font-bold">{temp}</div>
+          <div className="text-xs opacity-80">體感溫度: {feel}</div>
+        </div>
+      </div>
+      <div className="text-right">
+        <div className="text-sm font-medium">Los Angeles</div>
+        <div className="text-[10px] opacity-60">自動更新當地氣象</div>
+      </div>
+    </div>
+  );
+};
+
+// --- Main App Component ---
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState('itinerary');
+  const [user, setUser] = useState(null);
+  const [selectedDateIdx, setSelectedDateIdx] = useState(0);
+  const [itinerary, setItinerary] = useState([]);
+  const [expenses, setExpenses] = useState([]);
+  const [shopping, setShopping] = useState([]);
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingItem, setEditingItem] = useState(null);
+  const [usdRate, setUsdRate] = useState(32.4); // Mock exchange rate
+
+  // Firestore & Auth logic
+  useEffect(() => {
+    const initAuth = async () => {
+      if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+        await signInWithCustomToken(auth, __initial_auth_token);
+      } else {
+        await signInAnonymously(auth);
+      }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, setUser);
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+
+    const unsubItinerary = onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'itinerary'), (snapshot) => {
+      const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      setItinerary(data.length ? data.sort((a, b) => a.date.localeCompare(b.date)) : INITIAL_TRIP_DATA);
+    }, (err) => console.error(err));
+
+    const unsubExpenses = onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'expenses'), (snapshot) => {
+      setExpenses(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+    }, (err) => console.error(err));
+
+    const unsubShopping = onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'shopping'), (snapshot) => {
+      setShopping(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+    }, (err) => console.error(err));
+
+    return () => { unsubItinerary(); unsubExpenses(); unsubShopping(); };
+  }, [user]);
+
+  // Calculations
+  const totalExpense = useMemo(() => {
+    return expenses.reduce((acc, curr) => acc + parseFloat(curr.amount || 0), 0);
+  }, [expenses]);
+
+  const handleSaveItem = async (data) => {
+    if (!user) return;
+    const day = itinerary[selectedDateIdx];
+    let newItems = [...day.items];
+
+    if (editingItem) {
+      newItems = newItems.map(item => item.id === editingItem.id ? { ...editingItem, ...data } : item);
+    } else {
+      newItems.push({ id: Date.now().toString(), ...data });
+    }
+
+    await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'itinerary', day.id), { ...day, items: newItems });
+    setIsModalOpen(false);
+    setEditingItem(null);
+  };
+
+  const handleDeleteItem = async (itemId) => {
+    if (!confirm('確定要刪除這個行程嗎？')) return;
+    const day = itinerary[selectedDateIdx];
+    const newItems = day.items.filter(item => item.id !== itemId);
+    await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'itinerary', day.id), { ...day, items: newItems });
+    setIsModalOpen(false);
+    setEditingItem(null);
+  };
+
+  const moveItem = async (index, direction) => {
+    const day = itinerary[selectedDateIdx];
+    const newItems = [...day.items];
+    const targetIdx = index + direction;
+    if (targetIdx < 0 || targetIdx >= newItems.length) return;
+    [newItems[index], newItems[targetIdx]] = [newItems[targetIdx], newItems[index]];
+    await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'itinerary', day.id), { ...day, items: newItems });
+  };
+
+  const renderContent = () => {
+    switch (activeTab) {
+      case 'itinerary':
+        return (
+          <div className="space-y-4 pb-20">
+            {/* Date Selector */}
+            <div className="flex overflow-x-auto gap-3 pb-4 no-scrollbar">
+              {itinerary.map((day, idx) => (
+                <button 
+                  key={day.id}
+                  onClick={() => setSelectedDateIdx(idx)}
+                  className={`flex-shrink-0 w-16 h-20 rounded-2xl flex flex-col items-center justify-center transition-all ${selectedDateIdx === idx ? 'bg-blue-600 text-white shadow-lg scale-105' : 'bg-white/80 text-gray-500'}`}
+                >
+                  <span className="text-xs font-bold uppercase">{day.day}</span>
+                  <span className="text-2xl font-black">{day.date.split('-')[2]}</span>
+                </button>
+              ))}
+            </div>
+
+            <WeatherCard />
+
+            {/* Itinerary List */}
+            <div className="relative">
+              {itinerary[selectedDateIdx]?.items.map((item, idx) => (
+                <div key={item.id} className="relative mb-6">
+                  {/* Travel Time Connector */}
+                  {idx > 0 && (
+                    <div className="absolute -top-6 left-6 flex flex-col items-center gap-1">
+                      <div className="w-0.5 h-6 bg-gray-300 border-dashed border-l"></div>
+                      <div className="flex items-center gap-1 px-2 py-0.5 bg-gray-100 rounded-full text-[10px] text-gray-500 font-bold shadow-sm">
+                        {item.travelType === 'car' ? <Car size={10} /> : <Clock size={10} />}
+                        {item.travelTime || '10m'}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Card */}
+                  <div 
+                    onClick={() => { setEditingItem(item); setIsModalOpen(true); }}
+                    className={`bg-white rounded-3xl p-4 shadow-sm border border-gray-100 flex gap-4 active:scale-95 transition-transform ${item.type === 'flight' ? 'border-l-8 border-l-sky-500' : ''}`}
+                  >
+                    <div className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 ${CATEGORIES.find(c => c.id === item.type)?.color || 'bg-gray-100'} text-white`}>
+                      {CATEGORIES.find(c => c.id === item.type)?.icon || <MapPin />}
+                    </div>
+                    <div className="flex-1">
+                      <div className="flex justify-between items-start">
+                        <h4 className="font-bold text-gray-800 leading-tight">{item.name}</h4>
+                        <span className="text-xs text-blue-600 font-bold">{item.time}</span>
+                      </div>
+                      {item.hours && <div className="text-[11px] text-gray-400 mt-1 flex items-center gap-1"><Clock size={10}/> {item.hours}</div>}
+                      {item.note && <p className="text-xs text-gray-600 mt-2 bg-gray-50 p-2 rounded-lg">{item.note}</p>}
+                      
+                      <div className="mt-3 flex gap-2">
+                        <button 
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            window.open(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(item.name)}`);
+                          }}
+                          className="flex items-center gap-1 text-[10px] font-bold text-blue-600 bg-blue-50 px-2 py-1 rounded-full"
+                        >
+                          <Navigation size={10} /> 導航
+                        </button>
+                        <div className="ml-auto flex gap-1">
+                          <button onClick={(e) => { e.stopPropagation(); moveItem(idx, -1); }} className="p-1 text-gray-400"><ArrowUp size={14}/></button>
+                          <button onClick={(e) => { e.stopPropagation(); moveItem(idx, 1); }} className="p-1 text-gray-400"><ArrowDown size={14}/></button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Add FAB */}
+            <button 
+              onClick={() => { setEditingItem(null); setIsModalOpen(true); }}
+              className="fixed bottom-6 right-6 w-14 h-14 bg-blue-600 text-white rounded-full shadow-2xl flex items-center justify-center active:scale-90 transition-all z-50"
+            >
+              <Plus size={28} />
+            </button>
+          </div>
+        );
+      case 'info':
+        return (
+          <div className="space-y-6 pb-20">
+            {/* Currency Converter */}
+            <div className="bg-white rounded-3xl p-6 shadow-sm">
+              <div className="flex items-center gap-2 mb-4 text-blue-600 font-bold">
+                <ArrowRightLeft size={20} /> 匯率換算 (1 USD ≈ {usdRate} TWD)
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="text-xs text-gray-400 mb-1 block">美金 USD</label>
+                  <input 
+                    type="number" 
+                    placeholder="0.00"
+                    onChange={(e) => document.getElementById('twd-result').value = (e.target.value * usdRate).toFixed(0)}
+                    className="w-full bg-gray-50 p-3 rounded-xl font-bold outline-none border border-transparent focus:border-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs text-gray-400 mb-1 block">台幣 TWD</label>
+                  <input 
+                    id="twd-result"
+                    readOnly
+                    className="w-full bg-blue-50 p-3 rounded-xl font-bold text-blue-600 border border-transparent"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Flight Info */}
+            <div className="bg-white rounded-3xl p-6 shadow-sm">
+              <div className="flex items-center gap-2 mb-4 text-sky-600 font-bold">
+                <Plane size={20} /> 航班資訊
+              </div>
+              <div className="space-y-4">
+                <div className="border-b pb-4">
+                  <div className="flex justify-between items-center mb-2">
+                    <span className="text-xs font-bold px-2 py-0.5 bg-sky-100 text-sky-600 rounded">去程 JX2</span>
+                    <span className="text-xs text-gray-400">2月17日</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <div className="text-center">
+                      <div className="text-xl font-black">TPE</div>
+                      <div className="text-xs text-gray-500">11:30</div>
+                    </div>
+                    <div className="flex-1 px-4 flex flex-col items-center">
+                      <div className="text-[10px] text-gray-400">11h 30m</div>
+                      <div className="w-full h-px bg-gray-200 relative my-1">
+                        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 bg-white px-1"><Plane size={12} className="text-gray-300"/></div>
+                      </div>
+                    </div>
+                    <div className="text-center">
+                      <div className="text-xl font-black">LAX</div>
+                      <div className="text-xs text-gray-500">07:00</div>
+                    </div>
+                  </div>
+                </div>
+                <div>
+                  <div className="flex justify-between items-center mb-2">
+                    <span className="text-xs font-bold px-2 py-0.5 bg-sky-100 text-sky-600 rounded">回程 JX1</span>
+                    <span className="text-xs text-gray-400">2月26日</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <div className="text-center">
+                      <div className="text-xl font-black">LAX</div>
+                      <div className="text-xs text-gray-500">22:00</div>
+                    </div>
+                    <div className="flex-1 px-4 flex flex-col items-center">
+                      <div className="text-[10px] text-gray-400">14h 20m</div>
+                      <div className="w-full h-px bg-gray-200 relative my-1">
+                        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 bg-white px-1 rotate-180"><Plane size={12} className="text-gray-300"/></div>
+                      </div>
+                    </div>
+                    <div className="text-center">
+                      <div className="text-xl font-black">TPE</div>
+                      <div className="text-xs text-gray-500">05:20 (+2)</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Emergency Contacts */}
+            <div className="bg-red-50 rounded-3xl p-6 border border-red-100">
+              <div className="flex items-center gap-2 mb-4 text-red-600 font-bold">
+                <Info size={20} /> 緊急醫療與警察
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <a href="tel:911" className="bg-white p-4 rounded-2xl shadow-sm text-center">
+                  <div className="text-red-600 font-black text-xl">911</div>
+                  <div className="text-xs text-gray-500">報警/救護車</div>
+                </a>
+                <div className="bg-white p-4 rounded-2xl shadow-sm text-center">
+                  <div className="text-gray-800 font-black text-sm">外交部</div>
+                  <div className="text-xs text-gray-500">+886-800-085-095</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      case 'shopping':
+        return (
+          <div className="pb-20">
+             <div className="grid grid-cols-2 gap-4">
+              {shopping.map(item => (
+                <div key={item.id} className="bg-white rounded-3xl overflow-hidden shadow-sm relative group">
+                  <div className="aspect-square bg-gray-100 flex items-center justify-center">
+                    {item.img ? <img src={item.img} className="w-full h-full object-cover" /> : <Camera className="text-gray-300" />}
+                  </div>
+                  <div className="p-3">
+                    <h5 className="font-bold text-sm truncate">{item.name}</h5>
+                    <button 
+                      onClick={async () => await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'shopping', item.id))}
+                      className="absolute top-2 right-2 p-1.5 bg-white/80 rounded-full text-red-500 backdrop-blur-sm opacity-0 group-hover:opacity-100 transition-opacity"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+             </div>
+             <button 
+                onClick={async () => {
+                  const name = prompt('想要買什麼？');
+                  if (name) await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'shopping'), { name, createdAt: Date.now() });
+                }}
+                className="fixed bottom-6 right-6 w-14 h-14 bg-pink-500 text-white rounded-full shadow-2xl flex items-center justify-center active:scale-90 transition-all z-50"
+              >
+                <Plus size={28} />
+              </button>
+          </div>
+        );
+      case 'expenses':
+        return (
+          <div className="space-y-4 pb-20">
+            <div className="bg-blue-600 rounded-3xl p-8 text-white shadow-xl">
+              <div className="text-white/70 text-sm mb-1">總花費估算</div>
+              <div className="text-4xl font-black flex items-baseline gap-2">
+                <span className="text-xl">$</span> {totalExpense.toLocaleString()}
+                <span className="text-sm font-normal opacity-60">USD</span>
+              </div>
+              <div className="mt-2 text-xs text-white/60">約台幣 NT$ {(totalExpense * usdRate).toLocaleString()}</div>
+            </div>
+
+            <div className="space-y-3">
+              {expenses.map(exp => (
+                <div key={exp.id} className="bg-white p-4 rounded-2xl flex items-center gap-4 shadow-sm">
+                  <div className="w-10 h-10 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center">
+                    {exp.payment === 'credit' ? <CreditCard size={18} /> : <Wallet size={18} />}
+                  </div>
+                  <div className="flex-1">
+                    <div className="font-bold text-gray-800">{exp.name}</div>
+                    <div className="text-[10px] text-gray-400">{exp.date} • {exp.category}</div>
+                  </div>
+                  <div className="text-right">
+                    <div className="font-black text-gray-900">${exp.amount}</div>
+                    <button 
+                      onClick={async () => await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'expenses', exp.id))}
+                      className="text-[10px] text-red-400"
+                    >刪除</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <button 
+              onClick={async () => {
+                const name = prompt('花費名稱？');
+                const amount = prompt('金額 (USD)？');
+                if (name && amount) {
+                  await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'expenses'), {
+                    name, amount, date: new Date().toISOString().split('T')[0], category: '其他', payment: 'cash'
+                  });
+                }
+              }}
+              className="fixed bottom-6 right-6 w-14 h-14 bg-blue-900 text-white rounded-full shadow-2xl flex items-center justify-center active:scale-90 transition-all z-50"
+            >
+              <Plus size={28} />
+            </button>
+          </div>
+        );
+      default:
+        return null;
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-gray-50 font-sans text-gray-900 max-w-md mx-auto relative overflow-hidden">
+      {/* Top Header Section with Floating Tabs */}
+      <div className="relative h-64 overflow-hidden">
+        <img 
+          src="https://images.unsplash.com/photo-1469854523086-cc02fe5d8800?q=80&w=2021&auto=format&fit=crop" 
+          className="w-full h-full object-cover scale-110 brightness-75"
+          alt="USA Road Trip"
+        />
+        <div className="absolute inset-0 bg-gradient-to-b from-black/40 via-transparent to-gray-50"></div>
+        
+        <div className="absolute top-10 left-6 text-white">
+          <h1 className="text-3xl font-black tracking-tight">美西自由行</h1>
+          <p className="text-sm opacity-80 font-bold">2025 FEB 17 - FEB 26</p>
+        </div>
+
+        {/* Floating Tab Bar */}
+        <div className="absolute top-8 right-4 flex flex-col gap-2">
+          <TabButton active={activeTab === 'itinerary'} icon={<Calendar size={20}/>} label="行程" onClick={() => setActiveTab('itinerary')} />
+          <TabButton active={activeTab === 'info'} icon={<Info size={20}/>} label="資訊" onClick={() => setActiveTab('info')} />
+          <TabButton active={activeTab === 'shopping'} icon={<ShoppingBasket size={20}/>} label="購物" onClick={() => setActiveTab('shopping')} />
+          <TabButton active={activeTab === 'expenses'} icon={<DollarSign size={20}/>} label="花費" onClick={() => setActiveTab('expenses')} />
+        </div>
+      </div>
+
+      {/* Content Area */}
+      <div className="px-6 -mt-10 relative z-10">
+        {renderContent()}
+      </div>
+
+      {/* Edit Modal */}
+      {isModalOpen && (
+        <div className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-sm flex items-center justify-center p-6">
+          <div className="bg-white w-full max-w-sm rounded-[40px] overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200">
+            <div className="p-6">
+              <div className="flex justify-between items-center mb-6">
+                <h3 className="text-xl font-black">{editingItem ? '編輯行程' : '新增行程'}</h3>
+                <button onClick={() => setIsModalOpen(false)} className="w-10 h-10 rounded-full bg-gray-100 flex items-center justify-center text-gray-400"><X size={20}/></button>
+              </div>
+              
+              <form onSubmit={(e) => {
+                e.preventDefault();
+                const formData = new FormData(e.target);
+                handleSaveItem({
+                  name: formData.get('name'),
+                  time: formData.get('time'),
+                  type: formData.get('type'),
+                  note: formData.get('note'),
+                  hours: formData.get('hours'),
+                  tickets: formData.get('tickets'),
+                  travelTime: formData.get('travelTime'),
+                  travelType: 'car'
+                });
+              }} className="space-y-4">
+                <div>
+                  <label className="text-[10px] uppercase font-black text-gray-400 mb-1 block">類型</label>
+                  <select name="type" defaultValue={editingItem?.type || 'attraction'} className="w-full bg-gray-50 border-none p-4 rounded-2xl font-bold">
+                    {CATEGORIES.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[10px] uppercase font-black text-gray-400 mb-1 block">名稱</label>
+                  <input name="name" defaultValue={editingItem?.name} required placeholder="地標或餐廳名稱" className="w-full bg-gray-50 border-none p-4 rounded-2xl font-bold" />
+                </div>
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="text-[10px] uppercase font-black text-gray-400 mb-1 block">出發時間</label>
+                    <input name="time" type="time" defaultValue={editingItem?.time} className="w-full bg-gray-50 border-none p-4 rounded-2xl font-bold" />
+                  </div>
+                  <div>
+                    <label className="text-[10px] uppercase font-black text-gray-400 mb-1 block">交通時間</label>
+                    <input name="travelTime" placeholder="例如 1h 20m" defaultValue={editingItem?.travelTime} className="w-full bg-gray-50 border-none p-4 rounded-2xl font-bold" />
+                  </div>
+                </div>
+                <div>
+                  <label className="text-[10px] uppercase font-black text-gray-400 mb-1 block">營業時間 / 門票</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input name="hours" placeholder="營業時間" defaultValue={editingItem?.hours} className="bg-gray-50 border-none p-4 rounded-2xl text-sm" />
+                    <input name="tickets" placeholder="門票" defaultValue={editingItem?.tickets} className="bg-gray-50 border-none p-4 rounded-2xl text-sm" />
+                  </div>
+                </div>
+                <div>
+                  <label className="text-[10px] uppercase font-black text-gray-400 mb-1 block">備註</label>
+                  <textarea name="note" defaultValue={editingItem?.note} placeholder="逗留時間或特色..." className="w-full bg-gray-50 border-none p-4 rounded-2xl text-sm h-24" />
+                </div>
+
+                <div className="flex gap-3 pt-4">
+                  {editingItem && (
+                    <button type="button" onClick={() => handleDeleteItem(editingItem.id)} className="w-14 h-14 rounded-2xl bg-red-50 text-red-500 flex items-center justify-center shrink-0">
+                      <Trash2 size={24} />
+                    </button>
+                  )}
+                  <button type="submit" className="flex-1 bg-blue-600 text-white font-black rounded-2xl h-14 shadow-lg shadow-blue-200">儲存行程</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Global CSS to hide scrollbars */}
+      <style>{`
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+        @keyframes zoom-in-95 { from { opacity: 0; transform: scale(0.95); } to { opacity: 1; transform: scale(1); } }
+        .animate-in { animation: zoom-in-95 0.2s ease-out; }
+      `}</style>
+    </div>
+  );
+}
